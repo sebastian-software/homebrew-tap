@@ -1,8 +1,8 @@
 class Dalo < Formula
   desc "Git-backed skill management for AI agents"
   homepage "https://dalo.sh"
-  url "https://github.com/sebastian-software/dalo/releases/download/dalo-v2.0.0/dalo-2.0.0-aarch64-apple-darwin.tar.gz"
-  sha256 "880d67aad90a22f4ac7f01b4eadf70b7cd204bd0003e2e08845afd594f7d6289"
+  url "https://github.com/sebastian-software/dalo/releases/download/dalo-v2.1.0/dalo-2.1.0-aarch64-apple-darwin.tar.gz"
+  sha256 "d5e7e344b76eef10ea9ab5b6ad797b710be1b07d7e5542074e924ee6bffe625a"
   license "MIT"
 
   # Dalo dropped its Intel macOS build with 1.0. Declaring the requirement
