@@ -9,6 +9,7 @@ new_fixture() {
   mkdir -p "${case_root}/source/Formula" "${case_root}/bin"
   printf '# Dalo fixture\n' > "${case_root}/source/Formula/dalo.rb"
   printf '# mdtheme fixture\n' > "${case_root}/source/Formula/mdtheme.rb"
+  printf '# palamedes fixture\n' > "${case_root}/source/Formula/palamedes.rb"
   git -C "${case_root}/source" init -q
   git -C "${case_root}/source" add Formula
   git -C "${case_root}/source" -c core.hooksPath=/dev/null -c commit.gpgsign=false \
@@ -42,8 +43,10 @@ reject() {
 new_fixture canonical
 run_helper dalo
 run_helper mdtheme
+run_helper palamedes
 printf '%s\n' 'trust --formula sebastian-software/tap/dalo' \
-  'trust --formula sebastian-software/tap/mdtheme' > "${case_root}/expected.log"
+  'trust --formula sebastian-software/tap/mdtheme' \
+  'trust --formula sebastian-software/tap/palamedes' > "${case_root}/expected.log"
 cmp "${case_root}/expected.log" "$TEST_TRUST_LOG"
 
 new_fixture local-release-commit

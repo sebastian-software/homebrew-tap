@@ -3,11 +3,11 @@
 set -euo pipefail
 
 if [[ $# != 1 ]]; then
-  echo 'Usage: trust_ci_formula.sh dalo|mdtheme' >&2
+  echo 'Usage: trust_ci_formula.sh dalo|mdtheme|palamedes' >&2
   exit 1
 fi
 case "$1" in
-  dalo|mdtheme) formula="$1" ;;
+  dalo|mdtheme|palamedes) formula="$1" ;;
   *) echo 'Only the explicitly reviewed CI formulae may be trusted.' >&2; exit 1 ;;
 esac
 

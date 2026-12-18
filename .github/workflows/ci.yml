@@ -19,6 +19,8 @@ jobs:
         run: bash .github/scripts/test_ci_formula_trust.sh
       - name: Check mdtheme candidate identity
         run: bash .github/scripts/test_mdtheme_candidate.sh
+      - name: Check palamedes candidate identity
+        run: bash .github/scripts/test_palamedes_candidate.sh
       - name: Register tap
         run: brew tap --custom-remote sebastian-software/tap "file://$GITHUB_WORKSPACE"
       - name: Validate formula
@@ -39,3 +41,12 @@ jobs:
           brew install sebastian-software/tap/mdtheme
           brew test sebastian-software/tap/mdtheme
           mdtheme --version
+      - name: Install and test Palamedes
+        if: hashFiles('Formula/palamedes.rb') != ''
+        run: |
+          bash .github/scripts/trust_ci_formula.sh palamedes
+          brew audit --strict --online sebastian-software/tap/palamedes
+          brew install sebastian-software/tap/palamedes
+          brew test sebastian-software/tap/palamedes
+          PALAMEDES_UPDATE_CHECK=0 pmds --version
+          PALAMEDES_UPDATE_CHECK=0 PALAMEDES_UI_LOCALE=de pmds --help | grep -Fq "Aufruf:"
