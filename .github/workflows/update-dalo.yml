@@ -9,12 +9,21 @@ on:
         description: Dalo release tag (for example, dalo-v0.7.2)
         required: true
         type: string
+      allow_downgrade:
+        description: Explicitly allow rolling back Formula/dalo.rb to an older release
+        required: false
+        default: false
+        type: boolean
 
 permissions:
-  contents: write
+  contents: read
 
+# Keep Dalo isolated from other formulas and scope by tag so a delayed
+# dispatch for one version cannot displace a pending newer release.
+# Duplicate dispatches for the same tag collapse safely; concurrent
+# publishes converge monotonically via publish_verified_formula.sh.
 concurrency:
-  group: update-tap-formula
+  group: update-dalo-formula-${{ github.event.client_payload.tag_name || inputs.tag_name || 'unknown' }}
   cancel-in-progress: false
 
 jobs:
@@ -22,34 +31,79 @@ jobs:
     name: Update and verify formula
     runs-on: macos-latest
     timeout-minutes: 15
-    env:
-      TAG_NAME: ${{ github.event.client_payload.tag_name || inputs.tag_name }}
+    outputs:
+      changed: ${{ steps.update.outputs.changed }}
+      tag: ${{ steps.update.outputs.tag }}
+      formula_sha: ${{ steps.candidate.outputs.formula_sha }}
+      commit_message: ${{ steps.candidate.outputs.commit_message }}
+      allow_downgrade: ${{ steps.update.outputs.allow_downgrade }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Update formula
-        run: ruby .github/scripts/update_dalo_formula.rb "$TAG_NAME"
-      - name: Commit update locally
+        id: update
+        shell: bash
+        env:
+          TAG_NAME: ${{ github.event.client_payload.tag_name || inputs.tag_name }}
+          ALLOW_DOWNGRADE: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_downgrade == true }}
         run: |
-          if git diff --quiet -- Formula/dalo.rb; then
-            echo "Formula is already current."
-            exit 0
+          args=()
+          if [[ "$ALLOW_DOWNGRADE" == "true" ]]; then
+            args+=(--allow-downgrade)
           fi
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add Formula/dalo.rb
-          git commit -m "Update Dalo to ${TAG_NAME#dalo-v}"
+          ruby .github/scripts/update_dalo_formula.rb "${args[@]}" "$TAG_NAME"
+          echo "allow_downgrade=${ALLOW_DOWNGRADE}" >> "$GITHUB_OUTPUT"
+      - name: Commit the candidate locally
+        id: candidate
+        if: steps.update.outputs.changed == 'true'
+        env:
+          RELEASE_TAG: ${{ steps.update.outputs.tag }}
+          RELEASE_VERSION: ${{ steps.update.outputs.version }}
+          UPDATE_ACTION: ${{ steps.update.outputs.action }}
+        run: bash .github/scripts/prepare_dalo_candidate.sh "$RELEASE_TAG" "$RELEASE_VERSION" "$UPDATE_ACTION"
       - name: Register tap
+        if: steps.update.outputs.changed == 'true'
         run: brew tap --custom-remote sebastian-software/tap "file://$GITHUB_WORKSPACE"
-      - name: Validate formula
+      - name: Validate and install Dalo
+        if: steps.update.outputs.changed == 'true'
+        env:
+          RELEASE_VERSION: ${{ steps.update.outputs.version }}
+          FORMULA_SHA: ${{ steps.candidate.outputs.formula_sha }}
+          CANDIDATE_HEAD: ${{ steps.candidate.outputs.candidate_head }}
+        run: bash .github/scripts/verify_dalo_candidate.sh "$RELEASE_VERSION" "$FORMULA_SHA" "$CANDIDATE_HEAD"
+      - name: Save verified formula
+        if: steps.update.outputs.changed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: dalo-formula
+          path: verified/dalo.rb
+          retention-days: 1
+
+  publish:
+    needs: update
+    if: needs.update.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: dalo-formula
+          path: ${{ runner.temp }}/verified
+      - name: Publish verified formula without executing it
+        env:
+          DALO_TAG: ${{ needs.update.outputs.tag }}
+          ALLOW_DOWNGRADE: ${{ needs.update.outputs.allow_downgrade }}
+          FORMULA_SHA: ${{ needs.update.outputs.formula_sha }}
+          COMMIT_MESSAGE: ${{ needs.update.outputs.commit_message }}
         run: |
-          brew style Formula/dalo.rb
-          bash .github/scripts/trust_ci_formula.sh dalo
-          brew audit --strict --online sebastian-software/tap/dalo
-      - name: Install and test Dalo
-        run: |
-          brew install sebastian-software/tap/dalo
-          brew test sebastian-software/tap/dalo
-          dalo --version
-      - name: Push update
-        run: git push
+          bash .github/scripts/publish_verified_formula.sh \
+            dalo \
+            "$RUNNER_TEMP/verified/dalo.rb" \
+            "$FORMULA_SHA" \
+            "$COMMIT_MESSAGE"
