@@ -1,0 +1,118 @@
+name: Update release-pulled formula
+
+on:
+  workflow_call:
+    inputs:
+      formula:
+        description: Formula name in Formula/<formula>.rb
+        required: true
+        type: string
+      repository:
+        description: Upstream GitHub repository (owner/name)
+        required: true
+        type: string
+      tag_prefix:
+        description: Release tag prefix before the semver version (for example, mdtheme-v)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    runs-on: macos-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.download.outputs.changed }}
+      formula_sha: ${{ steps.candidate.outputs.formula_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the latest native formula
+        id: download
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORMULA: ${{ inputs.formula }}
+          UPSTREAM_REPO: ${{ inputs.repository }}
+          TAG_PREFIX: ${{ inputs.tag_prefix }}
+        run: |
+          tag=$(gh release view --repo "$UPSTREAM_REPO" --json tagName --jq .tagName)
+          if [[ "$tag" != "${TAG_PREFIX}"* ]]; then
+            echo "No matching release tag found."
+            exit 0
+          fi
+          version="${tag#"$TAG_PREFIX"}"
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "No stable native release found."
+            exit 0
+          fi
+          # The release may exist while its binaries are still being built.
+          assets=$(gh release view "$tag" --repo "$UPSTREAM_REPO" --json assets --jq '.assets[].name')
+          if ! printf '%s\n' "$assets" | grep -Fx "${FORMULA}.rb" > /dev/null; then
+            echo "Release artifacts are not ready yet."
+            exit 0
+          fi
+          gh release download "$tag" --repo "$UPSTREAM_REPO" --pattern "${FORMULA}.rb" --dir "$RUNNER_TEMP"
+          cp "$RUNNER_TEMP/${FORMULA}.rb" "Formula/${FORMULA}.rb"
+          if git diff --quiet -- "Formula/${FORMULA}.rb" && git ls-files --error-unmatch "Formula/${FORMULA}.rb" > /dev/null 2>&1; then
+            echo "Formula is already current."
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Commit the candidate locally
+        id: candidate
+        if: steps.download.outputs.changed == 'true'
+        env:
+          FORMULA: ${{ inputs.formula }}
+          RELEASE_VERSION: ${{ steps.download.outputs.version }}
+        run: bash .github/scripts/prepare_formula_candidate.sh "$FORMULA" "$RELEASE_VERSION"
+      - name: Register tap
+        if: steps.download.outputs.changed == 'true'
+        run: brew tap --custom-remote sebastian-software/tap "file://$GITHUB_WORKSPACE"
+      - name: Validate and install formula
+        if: steps.download.outputs.changed == 'true'
+        env:
+          FORMULA: ${{ inputs.formula }}
+          RELEASE_VERSION: ${{ steps.download.outputs.version }}
+          FORMULA_SHA: ${{ steps.candidate.outputs.formula_sha }}
+          CANDIDATE_HEAD: ${{ steps.candidate.outputs.candidate_head }}
+        run: bash .github/scripts/verify_formula_candidate.sh "$FORMULA" "$RELEASE_VERSION" "$FORMULA_SHA" "$CANDIDATE_HEAD"
+      - name: Save verified formula
+        if: steps.download.outputs.changed == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ inputs.formula }}-formula
+          path: verified/${{ inputs.formula }}.rb
+          retention-days: 1
+
+  publish:
+    needs: update
+    if: needs.update.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.formula }}-formula
+          path: ${{ runner.temp }}/verified
+      - name: Commit verified formula without executing it
+        env:
+          FORMULA: ${{ inputs.formula }}
+          FORMULA_SHA: ${{ needs.update.outputs.formula_sha }}
+        run: |
+          bash .github/scripts/publish_verified_formula.sh \
+            "$FORMULA" \
+            "$RUNNER_TEMP/verified/${FORMULA}.rb" \
+            "$FORMULA_SHA" \
+            "Update verified ${FORMULA} formula"
