@@ -35,14 +35,25 @@ assert groups["update-dalo.yml"].include?("tag_name"), "Dalo concurrency group m
 
 # main accepts pull requests only. Those need a token that starts the required
 # checks, so the job itself gets no write permission for GITHUB_TOKEN.
-workflows.each do |name, wf|
+secret = "${{ secrets.RELEASE_PLEASE_TOKEN }}"
+shared_name = "_update-release-formula.yml"
+shared_wf = YAML.safe_load(File.read(File.join(repo_root, ".github/workflows", shared_name)))
+publishers = { "update-dalo.yml" => workflows["update-dalo.yml"], shared_name => shared_wf }
+publishers.each do |name, wf|
   publish = wf.fetch("jobs").fetch("publish")
-  secret = "${{ secrets.RELEASE_PLEASE_TOKEN }}"
   assert !publish.key?("permissions"), "#{name}: publish must keep the read-only GITHUB_TOKEN"
   checkout = publish.fetch("steps").find { |s| s["uses"].to_s.start_with?("actions/checkout@") }
   assert checkout.fetch("with")["token"] == secret, "#{name}: publish must push with the release token"
   script = publish.fetch("steps").find { |s| s["run"].to_s.include?("publish_verified_formula.sh") }
   assert script.fetch("env")["GH_TOKEN"] == secret, "#{name}: publish must open pull requests with the release token"
+end
+
+# A reusable workflow only sees the secrets its callers hand over.
+%w[update-mdtheme.yml update-palamedes.yml].each do |name|
+  sync = workflows[name].fetch("jobs").fetch("sync")
+  assert sync["uses"] == "./.github/workflows/#{shared_name}", "#{name}: must call the shared updater"
+  assert sync.fetch("secrets")["RELEASE_PLEASE_TOKEN"] == secret, "#{name}: must pass the release token"
+  assert !sync.key?("permissions"), "#{name}: must keep the read-only GITHUB_TOKEN"
 end
 
 # Explicit rollback input must exist only on workflow_dispatch, never repository_dispatch.
@@ -192,10 +203,14 @@ case "$command" in
     if [[ "${TEST_BLOCK_MERGE:-false}" == true ]]; then exit 0; fi
     work="$(mktemp -d)"
     trap 'rm -rf "$work"' EXIT
-    git clone -q "$origin" "$work/repo"
+    # Fetch only the refs this merge needs. Cloning would also read objects and
+    # branches that other publishers are writing or deleting at the same time.
+    git init -q "$work/repo"
     cd "$work/repo"
+    git remote add origin "$origin"
     for _ in 1 2 3 4 5 6 7 8; do
-      git fetch -q origin
+      git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" \
+        "+refs/heads/$head:refs/remotes/origin/$head"
       git checkout -q -B main origin/main
       git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=Merge \
         -c user.email=merge@example.invalid cherry-pick "origin/$head" > /dev/null

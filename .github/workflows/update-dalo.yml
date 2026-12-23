@@ -58,10 +58,9 @@ jobs:
         id: candidate
         if: steps.update.outputs.changed == 'true'
         env:
-          RELEASE_TAG: ${{ steps.update.outputs.tag }}
           RELEASE_VERSION: ${{ steps.update.outputs.version }}
           UPDATE_ACTION: ${{ steps.update.outputs.action }}
-        run: bash .github/scripts/prepare_dalo_candidate.sh "$RELEASE_TAG" "$RELEASE_VERSION" "$UPDATE_ACTION"
+        run: bash .github/scripts/prepare_formula_candidate.sh dalo "$RELEASE_VERSION" "$UPDATE_ACTION"
       - name: Register tap
         if: steps.update.outputs.changed == 'true'
         run: brew tap --custom-remote sebastian-software/tap "file://$GITHUB_WORKSPACE"
@@ -71,7 +70,7 @@ jobs:
           RELEASE_VERSION: ${{ steps.update.outputs.version }}
           FORMULA_SHA: ${{ steps.candidate.outputs.formula_sha }}
           CANDIDATE_HEAD: ${{ steps.candidate.outputs.candidate_head }}
-        run: bash .github/scripts/verify_dalo_candidate.sh "$RELEASE_VERSION" "$FORMULA_SHA" "$CANDIDATE_HEAD"
+        run: bash .github/scripts/verify_formula_candidate.sh dalo "$RELEASE_VERSION" "$FORMULA_SHA" "$CANDIDATE_HEAD"
       - name: Save verified formula
         if: steps.update.outputs.changed == 'true'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

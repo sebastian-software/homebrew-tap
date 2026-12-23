@@ -19,10 +19,8 @@ jobs:
         run: bash .github/scripts/test_ci_formula_trust.sh
       - name: Check Dalo downgrade guard and candidate identity
         run: bash .github/scripts/test_dalo_update.sh
-      - name: Check mdtheme candidate identity
-        run: bash .github/scripts/test_mdtheme_candidate.sh
-      - name: Check palamedes candidate identity
-        run: bash .github/scripts/test_palamedes_candidate.sh
+      - name: Check shared formula candidate identity
+        run: bash .github/scripts/test_formula_candidate.sh
       - name: Check release concurrency and concurrent publish safety
         run: bash .github/scripts/test_release_concurrency_and_publish.sh
       - name: Register tap

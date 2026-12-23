@@ -187,7 +187,7 @@ grep -Fx 'action=rollback' "$cli_dir/rollback.out"
 new_fixture() {
   case_root="$fixture_root/$1"
   mkdir -p "$case_root/source/Formula" "$case_root/source/.github/scripts" "$case_root/bin" "$case_root/prefix/bin"
-  cp "$scripts/prepare_dalo_candidate.sh" "$scripts/verify_dalo_candidate.sh" "$scripts/trust_ci_formula.sh" "$case_root/source/.github/scripts/"
+  cp "$scripts/prepare_formula_candidate.sh" "$scripts/verify_formula_candidate.sh" "$scripts/trust_ci_formula.sh" "$case_root/source/.github/scripts/"
   printf 'old dalo formula\n' > "$case_root/source/Formula/dalo.rb"
   git -C "$case_root/source" init -q
   git -C "$case_root/source" config commit.gpgsign false
@@ -231,21 +231,20 @@ read_outputs() {
 }
 
 prepare() {
-  local tag="${1:-dalo-v2.2.0}"
-  local version="${2:-2.2.0}"
-  local action="${3:-upgrade}"
-  bash "$scripts/prepare_dalo_candidate.sh" "$tag" "$version" "$action"
+  local version="${1:-2.2.0}"
+  local action="${2:-upgrade}"
+  bash "$scripts/prepare_formula_candidate.sh" dalo "$version" "$action"
   read_outputs
   git clone -q "file://$GITHUB_WORKSPACE" "$TEST_TAP_ROOT"
 }
 
 verify() {
   local version="${1:-2.2.0}"
-  PATH="$case_root/bin:$PATH" bash "$scripts/verify_dalo_candidate.sh" "$version" "$formula_sha" "$candidate_head"
+  PATH="$case_root/bin:$PATH" bash "$scripts/verify_formula_candidate.sh" dalo "$version" "$formula_sha" "$candidate_head"
 }
 
 new_fixture upgrade-candidate
-prepare dalo-v2.2.0 2.2.0 upgrade
+prepare 2.2.0 upgrade
 verify 2.2.0
 cmp "$case_root/candidate" "$TEST_TAP_ROOT/Formula/dalo.rb"
 cmp "$case_root/candidate" "$GITHUB_WORKSPACE/verified/dalo.rb"
@@ -256,19 +255,19 @@ grep -Fx 'install sebastian-software/tap/dalo' "$TEST_BREW_LOG"
 grep -Fx 'test sebastian-software/tap/dalo' "$TEST_BREW_LOG"
 
 new_fixture rollback-candidate
-prepare dalo-v2.0.0 2.0.0 rollback
+prepare 2.0.0 rollback
 TEST_VERSION=2.0.0 verify 2.0.0
 test "$commit_message" = "Rollback Dalo to 2.0.0"
 cmp "$case_root/candidate" "$GITHUB_WORKSPACE/verified/dalo.rb"
 
 new_fixture old-installed-version
-prepare dalo-v2.2.0 2.2.0 upgrade
+prepare 2.2.0 upgrade
 if TEST_VERSION=2.1.0 verify 2.2.0; then echo 'Wrong Dalo binary version unexpectedly passed' >&2; exit 1; fi
 test ! -e "$GITHUB_WORKSPACE/verified/dalo.rb"
 
 new_fixture old-clone
 git clone -q "file://$GITHUB_WORKSPACE" "$TEST_TAP_ROOT"
-bash "$scripts/prepare_dalo_candidate.sh" dalo-v2.2.0 2.2.0 upgrade
+bash "$scripts/prepare_formula_candidate.sh" dalo 2.2.0 upgrade
 read_outputs
 if verify 2.2.0; then echo 'Old clone unexpectedly passed' >&2; exit 1; fi
 test ! -e "$TEST_BREW_LOG"
@@ -276,7 +275,7 @@ test ! -e "$TEST_BREW_LOG"
 new_fixture foreign-stage
 printf 'foreign\n' > "$GITHUB_WORKSPACE/Formula/other.rb"
 git -C "$GITHUB_WORKSPACE" add -- Formula/other.rb
-if bash "$scripts/prepare_dalo_candidate.sh" dalo-v2.2.0 2.2.0 upgrade; then echo 'Foreign staged file unexpectedly committed' >&2; exit 1; fi
+if bash "$scripts/prepare_formula_candidate.sh" dalo 2.2.0 upgrade; then echo 'Foreign staged file unexpectedly committed' >&2; exit 1; fi
 test "$(git -C "$GITHUB_WORKSPACE" rev-parse HEAD)" = "$GITHUB_SHA"
 
 printf 'Dalo downgrade guard, rollback gate, and candidate verification checks passed.\n'
