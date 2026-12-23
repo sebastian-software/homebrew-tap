@@ -33,6 +33,29 @@ assert groups.values.uniq.length == groups.length, "release workflows must not s
 assert !groups.values.include?("update-tap-formula"), "legacy shared update-tap-formula group must not remain"
 assert groups["update-dalo.yml"].include?("tag_name"), "Dalo concurrency group must be scoped by tag_name"
 
+# main accepts pull requests only. Those need a token that starts the required
+# checks, so the job itself gets no write permission for GITHUB_TOKEN.
+secret = "${{ secrets.RELEASE_PLEASE_TOKEN }}"
+shared_name = "_update-release-formula.yml"
+shared_wf = YAML.safe_load(File.read(File.join(repo_root, ".github/workflows", shared_name)))
+publishers = { "update-dalo.yml" => workflows["update-dalo.yml"], shared_name => shared_wf }
+publishers.each do |name, wf|
+  publish = wf.fetch("jobs").fetch("publish")
+  assert !publish.key?("permissions"), "#{name}: publish must keep the read-only GITHUB_TOKEN"
+  checkout = publish.fetch("steps").find { |s| s["uses"].to_s.start_with?("actions/checkout@") }
+  assert checkout.fetch("with")["token"] == secret, "#{name}: publish must push with the release token"
+  script = publish.fetch("steps").find { |s| s["run"].to_s.include?("publish_verified_formula.sh") }
+  assert script.fetch("env")["GH_TOKEN"] == secret, "#{name}: publish must open pull requests with the release token"
+end
+
+# A reusable workflow only sees the secrets its callers hand over.
+%w[update-mdtheme.yml update-palamedes.yml].each do |name|
+  sync = workflows[name].fetch("jobs").fetch("sync")
+  assert sync["uses"] == "./.github/workflows/#{shared_name}", "#{name}: must call the shared updater"
+  assert sync.fetch("secrets")["RELEASE_PLEASE_TOKEN"] == secret, "#{name}: must pass the release token"
+  assert !sync.key?("permissions"), "#{name}: must keep the read-only GITHUB_TOKEN"
+end
+
 # Explicit rollback input must exist only on workflow_dispatch, never repository_dispatch.
 dalo_wf = workflows["update-dalo.yml"]
 dalo_on = dalo_wf["on"] || dalo_wf.fetch(true)
@@ -141,6 +164,68 @@ assert dalo_superseded == ["dalo-2.2.1-b"],
 RUBY
 
 # Part 2: Real Git concurrent publish & push-race integration tests.
+# The gh stand-in keeps one pull request per update branch next to the bare
+# origin. Enabling auto-merge rebases the branch onto main right away, unless
+# TEST_BLOCK_MERGE simulates a required check that never passes.
+mkdir -p "$fixture_root/bin"
+cat > "$fixture_root/bin/gh" <<'GH'
+#!/usr/bin/env bash
+set -euo pipefail
+origin="$(git -C "$GITHUB_WORKSPACE" remote get-url origin)"
+prs="$(dirname "$origin")/prs"
+mkdir -p "$prs"
+command="$1 $2"
+arg_after() {
+  local wanted="$1" previous=""
+  shift
+  for arg in "$@"; do
+    if [[ "$previous" == "$wanted" ]]; then printf '%s\n' "$arg"; return; fi
+    previous="$arg"
+  done
+}
+case "$command" in
+  "pr list")
+    head="$(arg_after --head "$@")"
+    if [[ -f "$prs/$head" && "$(cat "$prs/$head")" == OPEN ]]; then echo "https://example.invalid/pull/$head"; fi
+    ;;
+  "pr create")
+    head="$(arg_after --head "$@")"
+    echo OPEN > "$prs/$head"
+    echo "create $head $(arg_after --title "$@")" >> "$prs/log"
+    echo "https://example.invalid/pull/$head"
+    ;;
+  "api --silent")
+    echo "edit $*" >> "$prs/log"
+    ;;
+  "pr merge")
+    [[ " $* " == *" --auto "* ]]
+    head="${3##*/}"
+    if [[ "${TEST_BLOCK_MERGE:-false}" == true ]]; then exit 0; fi
+    work="$(mktemp -d)"
+    trap 'rm -rf "$work"' EXIT
+    git clone -q "$origin" "$work/repo"
+    cd "$work/repo"
+    for _ in 1 2 3 4 5 6 7 8; do
+      git fetch -q origin
+      git checkout -q -B main origin/main
+      git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=Merge \
+        -c user.email=merge@example.invalid cherry-pick "origin/$head" > /dev/null
+      if TEST_PR_MERGE=true git push -q origin main 2> /dev/null; then
+        git push -q origin ":refs/heads/$head"
+        echo MERGED > "$prs/$head"
+        exit 0
+      fi
+    done
+    exit 1
+    ;;
+  "pr view") cat "$prs/${3##*/}" ;;
+  *) echo "Unexpected gh call: $*" >&2; exit 2 ;;
+esac
+GH
+chmod +x "$fixture_root/bin/gh"
+export PATH="$fixture_root/bin:$PATH"
+export PUBLISH_MERGE_ATTEMPTS=2 PUBLISH_MERGE_POLL_SECONDS=0
+
 setup_remote() {
   local case_dir="$fixture_root/$1"
   mkdir -p "$case_dir"
@@ -163,6 +248,17 @@ RUBY
   git -C "$case_dir/seed" -c core.hooksPath=/dev/null -c commit.gpgsign=false \
     -c user.name=Seed -c user.email=seed@example.invalid commit -qm "Initial tap"
   git -C "$case_dir/seed" push -q origin main
+  # Mirror the repository ruleset: only a pull request merge may update main.
+  cat > "$case_dir/origin.git/hooks/pre-receive" <<'HOOK'
+#!/usr/bin/env bash
+while read -r _ _ ref; do
+  if [[ "$ref" == refs/heads/main && "${TEST_PR_MERGE:-false}" != true ]]; then
+    echo "Changes must be made through a pull request." >&2
+    exit 1
+  fi
+done
+HOOK
+  chmod +x "$case_dir/origin.git/hooks/pre-receive"
   printf '%s\n' "$case_dir"
 }
 
@@ -296,5 +392,32 @@ if GITHUB_WORKSPACE="$reject_dir/work" \
   exit 1
 fi
 grep -Fq 'branch protection rejected push' "$reject_dir/hook.err"
+
+# Test 2.6: A blocked pull request fails the run, an older release never replaces
+# the pending one, and a newer release takes over the same pull request.
+pending_dir="$(setup_remote pending-pull-request)"
+clone_work "$pending_dir/origin.git" "$pending_dir/work"
+publish_dalo() {
+  GITHUB_WORKSPACE="$pending_dir/work" DALO_TAG="dalo-v$1" PUBLISH_RETRY_BASE_SECONDS=0 \
+    bash "$scripts/publish_verified_formula.sh" dalo "$2" "$3" "Update Dalo to $1"
+}
+pending_formula() { git -C "$pending_dir/origin.git" show "update-dalo-formula:Formula/dalo.rb"; }
+
+if TEST_BLOCK_MERGE=true publish_dalo 2.2.1 "$race_dir/artifacts/dalo-221.rb" "$dalo_221_sha" \
+  2>"$pending_dir/blocked.err"; then
+  echo 'Unmerged pull request unexpectedly reported success' >&2
+  exit 1
+fi
+grep -Fq 'was not merged in time' "$pending_dir/blocked.err"
+
+publish_dalo 2.2.0 "$race_dir/artifacts/dalo.rb" "$dalo_sha"
+pending_formula | cmp - "$race_dir/artifacts/dalo-221.rb"
+
+sed 's/2\.2\.1/2.3.0/g' "$race_dir/artifacts/dalo-221.rb" > "$pending_dir/dalo-230.rb"
+dalo_230_sha="$(shasum -a 256 "$pending_dir/dalo-230.rb" | cut -d ' ' -f 1)"
+publish_dalo 2.3.0 "$pending_dir/dalo-230.rb" "$dalo_230_sha"
+git -C "$pending_dir/origin.git" show main:Formula/dalo.rb | cmp - "$pending_dir/dalo-230.rb"
+test "$(grep -c '^create' "$pending_dir/prs/log")" = 1
+grep -Fq 'title=Update Dalo to 2.3.0' "$pending_dir/prs/log"
 
 printf 'Release concurrency isolation, interleaved dispatch simulation, and concurrent Git publish checks passed.\n'

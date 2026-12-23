@@ -22,5 +22,5 @@ jobs:
       formula: mdtheme
       repository: sebastian-software/mdtheme
       tag_prefix: mdtheme-v
-    permissions:
-      contents: write
+    secrets:
+      RELEASE_PLEASE_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
