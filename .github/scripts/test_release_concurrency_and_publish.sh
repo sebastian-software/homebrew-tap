@@ -203,10 +203,14 @@ case "$command" in
     if [[ "${TEST_BLOCK_MERGE:-false}" == true ]]; then exit 0; fi
     work="$(mktemp -d)"
     trap 'rm -rf "$work"' EXIT
-    git clone -q "$origin" "$work/repo"
+    # Fetch only the refs this merge needs. Cloning would also read objects and
+    # branches that other publishers are writing or deleting at the same time.
+    git init -q "$work/repo"
     cd "$work/repo"
+    git remote add origin "$origin"
     for _ in 1 2 3 4 5 6 7 8; do
-      git fetch -q origin
+      git fetch -q origin "+refs/heads/main:refs/remotes/origin/main" \
+        "+refs/heads/$head:refs/remotes/origin/$head"
       git checkout -q -B main origin/main
       git -c core.hooksPath=/dev/null -c commit.gpgsign=false -c user.name=Merge \
         -c user.email=merge@example.invalid cherry-pick "origin/$head" > /dev/null
